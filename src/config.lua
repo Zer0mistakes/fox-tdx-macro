@@ -59,21 +59,21 @@ end
 -- ================= КОНФИГ =================
 local CONFIG = {
     Folder = "FoxMacros",
-    SameTowerGapMin = 0.18,
-    SameTowerGapMax = 0.32,
+    SameTowerGapMin = 0.28,
+    SameTowerGapMax = 0.42,
     SwitchTowerGapMin = 0.40,
     SwitchTowerGapMax = 0.85,
     PostPlaceGapMin = 0.22,
     PostPlaceGapMax = 0.48,
-    PlaceMaxWaitSec = 8.5,
+    PlaceMaxWaitSec = 14.0,
     PlaceRetryInterval = 0.16,
-    UpgradeMaxWaitSec = 6.0,
-    UpgradeRetryInterval = 0.30,
+    UpgradeMaxWaitSec = 10.0,
+    UpgradeRetryInterval = 0.35,
     AbilityUiWaitSec = 1.25,
     MaxLogLines = 400,
 
     -- Параметры умной 360° спирали постановки (в студах)
-    SpiralMinRadius = 0.06,
+    SpiralMinRadius = 0.03,
     SpiralMaxRadius = 1.35,
     SpiralCandidateCount = 36,
 

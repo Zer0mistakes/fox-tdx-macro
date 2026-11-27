@@ -791,7 +791,7 @@ return function(C, Engine)
         createSliderRow(spiralInner, "Spiral Max Radius", 0.2, 2.5, 0.05, CONFIG.SpiralMaxRadius, "", 2, function(v)
             CONFIG.SpiralMaxRadius = v
         end)
-        createSliderRow(spiralInner, "Place Max Wait", 3.0, 15.0, 0.5, CONFIG.PlaceMaxWaitSec, "s", 3, function(v)
+        createSliderRow(spiralInner, "Place Max Wait", 3.0, 20.0, 0.5, CONFIG.PlaceMaxWaitSec, "s", 3, function(v)
             CONFIG.PlaceMaxWaitSec = v
         end)
         createSliderRow(spiralInner, "Retry Interval", 0.08, 0.50, 0.02, CONFIG.PlaceRetryInterval, "s", 4, function(v)
@@ -810,6 +810,9 @@ return function(C, Engine)
         createSliderRow(timingInner, "Switch Tower Gap", 0.2, 1.5, 0.05, CONFIG.SwitchTowerGapMin, "s", 3, function(v)
             CONFIG.SwitchTowerGapMin = v
             CONFIG.SwitchTowerGapMax = v + 0.45
+        end)
+        createSliderRow(timingInner, "Upgrade Max Wait", 3.0, 20.0, 0.5, CONFIG.UpgradeMaxWaitSec, "s", 4, function(v)
+            CONFIG.UpgradeMaxWaitSec = v
         end)
 
         -- ================= ВКЛАДКА 3: SETTINGS =================

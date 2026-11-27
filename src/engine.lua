@@ -1,4 +1,4 @@
--- FOX Macro for TDX — Core Engine (Recording, Replay, Smart Placement, HUD Abilities)
+-- FOX Macro for TDX — Core Engine (Recording, Replay, Smart Placement, Auto-Verified Upgrades, HUD Abilities)
 return function(C)
     local S = C.Services
     local HttpService = S.HttpService
@@ -41,7 +41,7 @@ return function(C)
         end
     end
 
-    -- ================= МОДУЛИ TDX ДЛЯ ПРОВЕРКИ ПОЗИЦИИ =================
+    -- ================= МОДУЛИ TDX ДЛЯ ПРОВЕРКИ ПОЗИЦИИ И ДЕНЕГ =================
     local PlacementHandler, ResourceManager
     pcall(function()
         local common = ReplicatedStorage:WaitForChild("TDX_Shared", 3):WaitForChild("Common", 3)
@@ -60,16 +60,34 @@ return function(C)
         return (ok and cfg) or nil
     end
 
+    local function getPlayerCash()
+        local okAttr, attr = pcall(function() return LocalPlayer:GetAttribute("Cash") end)
+        if okAttr and type(attr) == "number" then
+            return attr
+        end
+        local ls = LocalPlayer:FindFirstChild("leaderstats")
+        if ls then
+            for _, statName in ipairs({ "Cash", "Money", "Gold", "Coins", "Credits" }) do
+                local stat = ls:FindFirstChild(statName)
+                if stat and (stat:IsA("IntValue") or stat:IsA("NumberValue")) then
+                    return stat.Value
+                end
+            end
+        end
+        return nil
+    end
+
     local function isPositionValidLocal(pos, towerName, placedRecords)
         local cfg = getTowerConfigSafe(towerName)
-        local minSpacing = (cfg and type(cfg.Radius) == "number") and (cfg.Radius * 1.85) or 1.4
+        local minSpacing = (cfg and type(cfg.Radius) == "number") and (cfg.Radius * 1.65) or 1.25
 
+        -- Мягкий локальный фильтр (0.72), чтобы не отклонять плотные валидные слоты; точную коллизию проверяет PlacementHandler
         if placedRecords then
             for _, rec in ipairs(placedRecords) do
-                local rSum = rec.radius and cfg and cfg.Radius and (rec.radius + cfg.Radius) or minSpacing
+                local rSum = (rec.radius and cfg and cfg.Radius) and (rec.radius + cfg.Radius) or minSpacing
                 local dx = pos.X - rec.pos.X
                 local dz = pos.Z - rec.pos.Z
-                if (dx * dx + dz * dz) < (rSum * rSum * 0.92) then
+                if (dx * dx + dz * dz) < (rSum * rSum * 0.72) then
                     return false
                 end
             end
@@ -85,7 +103,7 @@ return function(C)
         return true
     end
 
-    -- ================= ПАМЯТЬ БАШЕН И СЕРИАЛИЗАЦИЯ =================
+    -- ================= ПАМЯТЬ БАШЕН И АВТООПРЕДЕЛЕНИЕ УРОВНЯ =================
     local function getTorsoFromTowerObj(obj)
         local curAnim = rawget(obj, "CurrentAnimation")
         if type(curAnim) == "table" then
@@ -152,6 +170,27 @@ return function(C)
         return bestHash, bestObj
     end
 
+    -- Кэшируемый детектор полей уровня башни (заполняется либо быстрым поиском, либо авто-диффом на первом апгрейде)
+    local detectedAccessor = nil
+
+    local function readByAccessor(towerObj, acc, path)
+        if type(towerObj) ~= "table" or not acc then return nil end
+        local target = acc.subKey and rawget(towerObj, acc.subKey) or towerObj
+        if type(target) ~= "table" then return nil end
+
+        local spec = acc.pathFields[path]
+        if type(spec) == "string" then
+            local v = rawget(target, spec)
+            if type(v) == "number" then return v end
+        elseif type(spec) == "table" and spec.nestedKey then
+            local sub = rawget(target, spec.nestedKey)
+            if type(sub) == "table" and type(sub[path]) == "number" then
+                return sub[path]
+            end
+        end
+        return nil
+    end
+
     local function extractLevelFromTable(tbl, path)
         if type(tbl) ~= "table" then return nil end
 
@@ -198,6 +237,13 @@ return function(C)
     local function getTowerPathLevel(towerObj, path)
         if type(towerObj) ~= "table" or type(path) ~= "number" then return nil end
 
+        if detectedAccessor then
+            local v = readByAccessor(towerObj, detectedAccessor, path)
+            if type(v) == "number" then
+                return v
+            end
+        end
+
         local lh = rawget(towerObj, "LevelHandler")
         local lvl = extractLevelFromTable(lh, path)
         if lvl ~= nil then return lvl end
@@ -211,6 +257,9 @@ return function(C)
                 if string.find(low, "level", 1, true)
                     or string.find(low, "upgrade", 1, true)
                     or string.find(low, "path", 1, true)
+                    or string.find(low, "stat", 1, true)
+                    or string.find(low, "data", 1, true)
+                    or string.find(low, "handler", 1, true)
                 then
                     lvl = extractLevelFromTable(v, path)
                     if lvl ~= nil then return lvl end
@@ -221,17 +270,128 @@ return function(C)
         return nil
     end
 
+    local IGNORED_SUBTABLES = {
+        CurrentAnimation = true,
+        AnimationsFlattened = true,
+        Animations = true,
+        Parent = true
+    }
+
+    local function snapshotZeroFields(towerObj)
+        local snap = {}
+        if type(towerObj) ~= "table" then return snap end
+
+        local function scanTable(tbl, subKey)
+            for k, v in pairs(tbl) do
+                if type(k) == "string" and not IGNORED_SUBTABLES[k] then
+                    if v == 0 then
+                        table.insert(snap, { subKey = subKey, fieldKey = k })
+                    elseif type(v) == "table" then
+                        if v[1] == 0 and v[2] == 0 then
+                            table.insert(snap, { subKey = subKey, nestedKey = k })
+                        elseif not subKey then
+                            scanTable(v, k)
+                        end
+                    end
+                end
+            end
+        end
+
+        scanTable(towerObj, nil)
+        return snap
+    end
+
+    local function inferCounterpartKey(key, path)
+        if type(key) ~= "string" then return nil end
+        local other = (path == 1) and "2" or "1"
+        local cur = tostring(path)
+        if string.find(key, cur, 1, true) then
+            local swapped = string.gsub(key, cur, other, 1)
+            if swapped ~= key then return swapped end
+        end
+        if path == 1 and string.find(key, "Top", 1, true) then
+            return string.gsub(key, "Top", "Bottom", 1)
+        elseif path == 2 and string.find(key, "Bottom", 1, true) then
+            return string.gsub(key, "Bottom", "Top", 1)
+        elseif path == 1 and string.find(key, "top", 1, true) then
+            return string.gsub(key, "top", "bottom", 1)
+        elseif path == 2 and string.find(key, "bottom", 1, true) then
+            return string.gsub(key, "bottom", "top", 1)
+        end
+        return nil
+    end
+
+    local function discoverFieldFromDiff(towerObj, snap, path)
+        if type(towerObj) ~= "table" or type(snap) ~= "table" then return false end
+
+        local bestEntry, bestVal = nil, nil
+        for _, entry in ipairs(snap) do
+            local target = entry.subKey and rawget(towerObj, entry.subKey) or towerObj
+            if type(target) == "table" then
+                if entry.nestedKey then
+                    local sub = rawget(target, entry.nestedKey)
+                    local val = type(sub) == "table" and sub[path] or nil
+                    if type(val) == "number" and val >= 1 and val <= 5 and val == math.floor(val) then
+                        bestEntry = entry
+                        bestVal = val
+                        break
+                    end
+                elseif entry.fieldKey then
+                    local val = rawget(target, entry.fieldKey)
+                    if type(val) == "number" and val >= 1 and val <= 5 and val == math.floor(val) then
+                        local low = string.lower(entry.fieldKey)
+                        local priority = string.find(low, "level", 1, true)
+                            or string.find(low, "path", 1, true)
+                            or string.find(low, "upgrade", 1, true)
+                        bestEntry = entry
+                        bestVal = val
+                        if priority then break end
+                    end
+                end
+            end
+        end
+
+        if not bestEntry then return false end
+
+        local target = bestEntry.subKey and rawget(towerObj, bestEntry.subKey) or towerObj
+        local pathFields = {}
+        local desc = bestEntry.subKey and (bestEntry.subKey .. ".") or ""
+
+        if bestEntry.nestedKey then
+            pathFields[1] = { nestedKey = bestEntry.nestedKey }
+            pathFields[2] = { nestedKey = bestEntry.nestedKey }
+            desc = desc .. bestEntry.nestedKey .. "[path]"
+        else
+            pathFields[path] = bestEntry.fieldKey
+            local otherPath = (path == 1) and 2 or 1
+            local otherKey = inferCounterpartKey(bestEntry.fieldKey, path)
+            if otherKey and type(rawget(target, otherKey)) == "number" then
+                pathFields[otherPath] = otherKey
+            end
+            desc = desc .. bestEntry.fieldKey
+        end
+
+        detectedAccessor = {
+            subKey = bestEntry.subKey,
+            pathFields = pathFields
+        }
+
+        emitLog(string.format("[AUTO] Обнаружено поле уровня: %s (сейчас L%d)", desc, bestVal), Color3.fromRGB(115, 220, 255))
+        return true
+    end
+
     local function formatTowerKeysSummary(towerObj)
         local keys = {}
         local subParts = {}
         for k, v in pairs(towerObj) do
             local ks = tostring(k)
             table.insert(keys, ks)
-            if type(v) == "table" and type(k) == "string" then
+            if type(v) == "table" and type(k) == "string" and not IGNORED_SUBTABLES[k] then
                 local low = string.lower(k)
                 if string.find(low, "level", 1, true)
                     or string.find(low, "upgrade", 1, true)
                     or string.find(low, "path", 1, true)
+                    or string.find(low, "handler", 1, true)
                 then
                     local sk = {}
                     for subKey in pairs(v) do
@@ -251,6 +411,7 @@ return function(C)
         return msg
     end
 
+    -- ================= СЕРИАЛИЗАЦИЯ =================
     local function serializeValue(v)
         local t = typeof(v)
         if t == "nil" then
@@ -360,6 +521,10 @@ return function(C)
 
     local function isAbilityRemote(name)
         return string.find(string.lower(name or ""), "toweruseabilityrequest", 1, true) ~= nil
+    end
+
+    local function isUpgradeRemote(name)
+        return string.find(string.lower(name or ""), "towerupgraderequest", 1, true) ~= nil
     end
 
     local function isTowerTargetRemote(name)
@@ -765,19 +930,28 @@ return function(C)
         end
 
         local offsets = {}
+        -- 1. Микро-сдвиг (0.02-0.05) — не ломает плотную застройку и радиус баффов
+        local microAng = math.random() * math.pi * 2
+        local microRad = 0.02 + math.random() * 0.03
+        table.insert(offsets, Vector3.new(math.cos(microAng) * microRad, 0, math.sin(microAng) * microRad))
+
+        -- 2. Точная оригинальная точка из записи — приоритетный резерв перед расширением спирали
+        table.insert(offsets, Vector3.new(0, 0, 0))
+
+        -- 3. Плавная 360° спираль от 0.08 до SpiralMaxRadius на случай реальной коллизии
         local goldenAngle = 2.399963229728653
         local baseAngle = math.random() * math.pi * 2
         local count = CONFIG.SpiralCandidateCount
+        local startRad = math.max(CONFIG.SpiralMinRadius, 0.08)
 
         for i = 1, count do
             local t = (i - 1) / math.max(1, count - 1)
-            local rad = CONFIG.SpiralMinRadius + (CONFIG.SpiralMaxRadius - CONFIG.SpiralMinRadius) * (t * t)
-            rad = rad * (0.9 + math.random() * 0.2)
+            local rad = startRad + (CONFIG.SpiralMaxRadius - startRad) * (t * t)
+            rad = rad * (0.92 + math.random() * 0.16)
             local ang = baseAngle + (i - 1) * goldenAngle + (math.random() - 0.5) * 0.25
             table.insert(offsets, Vector3.new(math.cos(ang) * rad, 0, math.sin(ang) * rad))
         end
 
-        table.insert(offsets, Vector3.new(0, 0, 0))
         return offsets
     end
 
@@ -893,6 +1067,27 @@ return function(C)
         emitLog("Воспроизведение остановлено.", Color3.fromRGB(255, 185, 85))
     end
 
+    local function sendRemoteCall(remote, method, args, count)
+        return pcall(function()
+            if method == "FireServer" then
+                remote:FireServer(table.unpack(args, 1, count))
+                return true
+            elseif method == "InvokeServer" then
+                return remote:InvokeServer(table.unpack(args, 1, count))
+            end
+            return true
+        end)
+    end
+
+    local function sendUpgradeStep(remote, method, baseArgs, count, stepAmount)
+        local callArgs = {}
+        for i = 1, count do
+            callArgs[i] = baseArgs[i]
+        end
+        callArgs[3] = stepAmount
+        return sendRemoteCall(remote, method, callArgs, count)
+    end
+
     function Engine.StartPlayback()
         if State.Recording then
             emitLog("Сначала останови запись.", Color3.fromRGB(255, 185, 85))
@@ -942,9 +1137,43 @@ return function(C)
             local towerIdMap = {}
             local towerTypeMap = {}
             local towerObjMap = {}
-            local dumpedTowerKeys = false
+            local expectedLevels = {}
+            local lastTowerUpgradeAt = {}
+            local pendingUpgrades = {}
+            local lastPendingFlushAt = 0
+            local autoDiscoveryDone = false
             local usedLiveHashes = {}
             local placedRecords = {}
+
+            local function flushPendingUpgrades()
+                if #pendingUpgrades == 0 then return end
+                local now = os.clock()
+                if (now - lastPendingFlushAt) < 0.60 then return end
+                lastPendingFlushAt = now
+
+                for i = #pendingUpgrades, 1, -1 do
+                    local p = pendingUpgrades[i]
+                    local curLvl = getTowerPathLevel(p.towerObj, p.path)
+                    if type(curLvl) == "number" and curLvl >= p.targetLvl then
+                        emitLog(
+                            string.format("[CATCH-UP] Башня #%d путь %d докачана до L%d", p.liveId, p.path, curLvl),
+                            Color3.fromRGB(130, 235, 145)
+                        )
+                        table.remove(pendingUpgrades, i)
+                    elseif p.attempts >= 15 then
+                        emitLog(
+                            string.format("[CATCH-UP] Отмена докачки #%d путь %d (%s/%d)", p.liveId, p.path, tostring(curLvl), p.targetLvl),
+                            Color3.fromRGB(255, 140, 100)
+                        )
+                        table.remove(pendingUpgrades, i)
+                    elseif (now - (lastTowerUpgradeAt[p.liveId] or 0)) >= 0.35 then
+                        local stepAmt = (type(curLvl) == "number" and p.attempts == 0) and (p.targetLvl - curLvl) or 1
+                        sendUpgradeStep(p.remote, p.method, p.baseArgs, p.count, stepAmt)
+                        lastTowerUpgradeAt[p.liveId] = os.clock()
+                        p.attempts += 1
+                    end
+                end
+            end
 
             for idx, act in ipairs(actions) do
                 if not State.Playing or env.FoxMacroRunToken ~= runToken then return end
@@ -952,14 +1181,16 @@ return function(C)
 
                 local place = isPlaceRemote(act.RemoteName)
                 local ability = isAbilityRemote(act.RemoteName)
+                local upgrade = isUpgradeRemote(act.RemoteName)
                 local towerTarget = isTowerTargetRemote(act.RemoteName)
 
-                local jitterShift = State.Settings.HumanTimingJitter and ((math.random() - 0.35) * 0.65) or 0
+                local jitterShift = State.Settings.HumanTimingJitter and ((math.random() - 0.35) * 0.45) or 0
                 local targetTime = math.max(0, (act.Time or 0) + jitterShift)
 
                 while (os.clock() - playStart) < targetTime do
                     if not State.Playing or env.FoxMacroRunToken ~= runToken then return end
-                    task.wait(0.02)
+                    flushPendingUpgrades()
+                    task.wait(0.04)
                 end
 
                 local execStart = os.clock()
@@ -980,11 +1211,6 @@ return function(C)
                     local sinceLast = os.clock() - lastActionTime
                     if minGap > 0 and sinceLast < minGap then
                         task.wait(minGap - sinceLast)
-                    end
-                elseif lastActionTime > 0 and string.find(string.lower(act.RemoteName or ""), "towerupgraderequest", 1, true) ~= nil then
-                    local sinceLast = os.clock() - lastActionTime
-                    if sinceLast < 0.22 then
-                        task.wait(0.22 - sinceLast)
                     end
                 end
 
@@ -1060,7 +1286,7 @@ return function(C)
                             if serverAccepted then
                                 local liveHash, liveObj = nil, nil
                                 local hashWaitStart = os.clock()
-                                while not liveHash and (os.clock() - hashWaitStart) < 1.0 do
+                                while not liveHash and (os.clock() - hashWaitStart) < 1.2 do
                                     liveHash, liveObj = findTowerHashInMemory(placePos, usedLiveHashes, countVal)
                                     if not liveHash then task.wait(0.12) end
                                 end
@@ -1077,6 +1303,7 @@ return function(C)
                                 if liveHash then
                                     usedLiveHashes[liveHash] = true
                                     lastTargetTowerId = liveHash
+                                    expectedLevels[liveHash] = { [1] = 0, [2] = 0 }
                                     if liveObj then
                                         towerObjMap[liveHash] = liveObj
                                     end
@@ -1167,52 +1394,72 @@ return function(C)
                                         Color3.fromRGB(255, 195, 110)
                                     )
                                 end
-                            else
-                                local isUpgrade = string.find(string.lower(act.RemoteName or ""), "towerupgraderequest", 1, true) ~= nil
-                                if isUpgrade then
-                                    local liveId = unpacked[1]
-                                    local path = unpacked[2]
-                                    local reqCount = (type(unpacked[3]) == "number" and unpacked[3] >= 1) and unpacked[3] or 1
-                                    local towerObj = towerObjMap[liveId]
-                                    local startLvl = (towerObj and type(path) == "number") and getTowerPathLevel(towerObj, path) or nil
+                            elseif upgrade then
+                                local liveId = unpacked[1]
+                                local upPath = unpacked[2]
+                                local reqCount = (type(unpacked[3]) == "number" and unpacked[3] >= 1) and unpacked[3] or 1
+                                local towerObj = towerObjMap[liveId]
 
-                                    if towerObj and startLvl == nil and not dumpedTowerKeys then
-                                        dumpedTowerKeys = true
-                                        local summary = formatTowerKeysSummary(towerObj)
-                                        emitLog("[DEBUG] " .. summary, Color3.fromRGB(160, 200, 255))
-                                        pcall(function()
-                                            if writefile then
-                                                C.ensureFolder()
-                                                writefile(CONFIG.Folder .. "/tower_debug.txt", summary)
+                                -- Обязательный анти-спам интервал для одной башни
+                                local sinceUp = os.clock() - (lastTowerUpgradeAt[liveId] or 0)
+                                if sinceUp < 0.32 then
+                                    task.wait(0.32 - sinceUp)
+                                end
+
+                                expectedLevels[liveId] = expectedLevels[liveId] or { [1] = 0, [2] = 0 }
+                                if type(upPath) == "number" then
+                                    expectedLevels[liveId][upPath] = math.min(5, (expectedLevels[liveId][upPath] or 0) + reqCount)
+                                end
+                                local targetLvl = (type(upPath) == "number") and expectedLevels[liveId][upPath] or reqCount
+
+                                local startLvl = (towerObj and type(upPath) == "number") and getTowerPathLevel(towerObj, upPath) or nil
+                                local curLvl = startLvl
+                                local upAttempt = 0
+                                local callErrMsg = nil
+
+                                -- Автоопределение поля уровня башни на первом апгрейде через diff нулевых полей
+                                if towerObj and type(upPath) == "number" and startLvl == nil and not autoDiscoveryDone then
+                                    local snap = snapshotZeroFields(towerObj)
+                                    if #snap > 0 then
+                                        upAttempt = 1
+                                        local callOk, res = sendUpgradeStep(remote, act.Method, unpacked, count, reqCount)
+                                        lastTowerUpgradeAt[liveId] = os.clock()
+                                        if not callOk then
+                                            callErrMsg = tostring(res)
+                                            emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, callErrMsg), Color3.fromRGB(255, 100, 100))
+                                        else
+                                            task.wait(CONFIG.UpgradeRetryInterval or 0.35)
+                                            autoDiscoveryDone = true
+                                            if discoverFieldFromDiff(towerObj, snap, upPath) then
+                                                startLvl = 0
+                                                curLvl = getTowerPathLevel(towerObj, upPath) or 0
+                                            else
+                                                local summary = formatTowerKeysSummary(towerObj)
+                                                emitLog("[DEBUG] " .. summary, Color3.fromRGB(160, 200, 255))
+                                                pcall(function()
+                                                    if writefile then
+                                                        C.ensureFolder()
+                                                        writefile(CONFIG.Folder .. "/tower_debug.txt", summary)
+                                                    end
+                                                end)
                                             end
-                                        end)
+                                        end
                                     end
+                                end
 
-                                    if startLvl ~= nil then
-                                        local targetLvl = startLvl + reqCount
-                                        local curLvl = startLvl
-                                        local deadline = os.clock() + (CONFIG.UpgradeMaxWaitSec or 6.0)
-                                        local upAttempt = 0
-                                        local callErrMsg = nil
+                                if not callErrMsg then
+                                    if type(curLvl) == "number" then
+                                        -- Надёжный верифицированный цикл докачки с автосбросом таймаута при прогрессе
+                                        local lastProgressAt = os.clock()
+                                        local maxWait = CONFIG.UpgradeMaxWaitSec or 10.0
 
-                                        while curLvl < targetLvl and os.clock() < deadline and State.Playing do
+                                        while curLvl < targetLvl and (os.clock() - lastProgressAt) < maxWait and State.Playing do
                                             upAttempt += 1
-                                            local callArgs = {}
-                                            for i = 1, count do
-                                                callArgs[i] = unpacked[i]
-                                            end
                                             local remaining = targetLvl - curLvl
-                                            callArgs[3] = (upAttempt >= 3 and remaining > 1) and 1 or remaining
+                                            local stepAmt = (upAttempt >= 2 and remaining > 1) and 1 or remaining
 
-                                            local callOk, res = pcall(function()
-                                                if act.Method == "FireServer" then
-                                                    remote:FireServer(table.unpack(callArgs, 1, count))
-                                                    return true
-                                                elseif act.Method == "InvokeServer" then
-                                                    return remote:InvokeServer(table.unpack(callArgs, 1, count))
-                                                end
-                                                return true
-                                            end)
+                                            local callOk, res = sendUpgradeStep(remote, act.Method, unpacked, count, stepAmt)
+                                            lastTowerUpgradeAt[liveId] = os.clock()
 
                                             if not callOk then
                                                 callErrMsg = tostring(res)
@@ -1220,63 +1467,101 @@ return function(C)
                                                 break
                                             end
 
-                                            task.wait(CONFIG.UpgradeRetryInterval or 0.30)
-                                            curLvl = getTowerPathLevel(towerObj, path) or curLvl
+                                            task.wait(CONFIG.UpgradeRetryInterval or 0.35)
+                                            local newLvl = getTowerPathLevel(towerObj, upPath)
+                                            if type(newLvl) == "number" and newLvl > curLvl then
+                                                curLvl = newLvl
+                                                lastProgressAt = os.clock()
+                                            end
                                         end
 
                                         if not callErrMsg then
                                             if curLvl >= targetLvl then
                                                 local extra = upAttempt > 1 and string.format(" [попытка #%d]", upAttempt) or ""
                                                 emitLog(
-                                                    string.format("[%d/%d] PLAY %s(%s) [L%d->L%d]%s%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), startLvl, curLvl, extra, remapNote),
+                                                    string.format("[%d/%d] PLAY %s(%s) [L%d->L%d]%s%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), startLvl or 0, curLvl, extra, remapNote),
                                                     Color3.fromRGB(130, 235, 145)
                                                 )
                                             else
                                                 emitLog(
-                                                    string.format("[%d/%d] FAIL %s(%s) [L%d->L%d/%d]%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), startLvl, curLvl, targetLvl, remapNote),
-                                                    Color3.fromRGB(255, 140, 100)
+                                                    string.format("[%d/%d] WAIT %s(%s) [L%d->L%d/%d, в очередь]%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), startLvl or 0, curLvl, targetLvl, remapNote),
+                                                    Color3.fromRGB(255, 185, 85)
                                                 )
+                                                table.insert(pendingUpgrades, {
+                                                    liveId = liveId,
+                                                    path = upPath,
+                                                    targetLvl = targetLvl,
+                                                    towerObj = towerObj,
+                                                    remote = remote,
+                                                    method = act.Method,
+                                                    baseArgs = unpacked,
+                                                    count = count,
+                                                    attempts = 0
+                                                })
                                             end
                                         end
                                     else
-                                        local callOk, res = pcall(function()
-                                            if act.Method == "FireServer" then
-                                                remote:FireServer(table.unpack(unpacked, 1, count))
-                                                return true
-                                            elseif act.Method == "InvokeServer" then
-                                                return remote:InvokeServer(table.unpack(unpacked, 1, count))
-                                            end
-                                            return true
-                                        end)
+                                        -- Резервная проверка по списанию Cash, если память башни не читается
+                                        local startCash = getPlayerCash()
+                                        local cashDeadline = os.clock() + (CONFIG.UpgradeMaxWaitSec or 10.0)
+                                        local spentCash = false
+                                        local cashAttempt = upAttempt
 
-                                        if callOk then
+                                        if cashAttempt == 0 then
+                                            cashAttempt = 1
+                                            local callOk, res = sendUpgradeStep(remote, act.Method, unpacked, count, reqCount)
+                                            lastTowerUpgradeAt[liveId] = os.clock()
+                                            if not callOk then
+                                                callErrMsg = tostring(res)
+                                                emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, callErrMsg), Color3.fromRGB(255, 100, 100))
+                                            else
+                                                task.wait(CONFIG.UpgradeRetryInterval or 0.35)
+                                            end
+                                        end
+
+                                        if not callErrMsg and startCash ~= nil then
+                                            local curCash = getPlayerCash()
+                                            if curCash ~= nil and curCash < startCash then
+                                                spentCash = true
+                                            else
+                                                while os.clock() < cashDeadline and State.Playing do
+                                                    cashAttempt += 1
+                                                    local stepAmt = (cashAttempt >= 2 and reqCount > 1) and 1 or reqCount
+                                                    local callOk, res = sendUpgradeStep(remote, act.Method, unpacked, count, stepAmt)
+                                                    lastTowerUpgradeAt[liveId] = os.clock()
+                                                    if not callOk then
+                                                        callErrMsg = tostring(res)
+                                                        emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, callErrMsg), Color3.fromRGB(255, 100, 100))
+                                                        break
+                                                    end
+                                                    task.wait(CONFIG.UpgradeRetryInterval or 0.35)
+                                                    curCash = getPlayerCash()
+                                                    if curCash ~= nil and curCash < startCash then
+                                                        spentCash = true
+                                                        break
+                                                    end
+                                                end
+                                            end
+                                        end
+
+                                        if not callErrMsg then
+                                            local extra = (cashAttempt > 1 and spentCash) and string.format(" [cash-ok #%d]", cashAttempt) or ""
                                             emitLog(
-                                                string.format("[%d/%d] PLAY %s(%s)%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), remapNote),
-                                                Color3.fromRGB(130, 235, 145)
+                                                string.format("[%d/%d] PLAY %s(%s)%s%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), extra, remapNote),
+                                                (startCash == nil or spentCash) and Color3.fromRGB(130, 235, 145) or Color3.fromRGB(255, 185, 85)
                                             )
-                                        else
-                                            emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, tostring(res)), Color3.fromRGB(255, 100, 100))
                                         end
                                     end
+                                end
+                            else
+                                local callOk, res = sendRemoteCall(remote, act.Method, unpacked, count)
+                                if callOk then
+                                    emitLog(
+                                        string.format("[%d/%d] PLAY %s(%s)%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), remapNote),
+                                        Color3.fromRGB(130, 235, 145)
+                                    )
                                 else
-                                    local callOk, res = pcall(function()
-                                        if act.Method == "FireServer" then
-                                            remote:FireServer(table.unpack(unpacked, 1, count))
-                                            return true
-                                        elseif act.Method == "InvokeServer" then
-                                            return remote:InvokeServer(table.unpack(unpacked, 1, count))
-                                        end
-                                        return true
-                                    end)
-
-                                    if callOk then
-                                        emitLog(
-                                            string.format("[%d/%d] PLAY %s(%s)%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), remapNote),
-                                            Color3.fromRGB(130, 235, 145)
-                                        )
-                                    else
-                                        emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, tostring(res)), Color3.fromRGB(255, 100, 100))
-                                    end
+                                    emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, tostring(res)), Color3.fromRGB(255, 100, 100))
                                 end
                             end
                         end
@@ -1287,12 +1572,19 @@ return function(C)
                 end
 
                 local spent = os.clock() - execStart
-                if spent > 1.0 then
-                    playStart += spent
+                if spent > 0.35 then
+                    playStart += (spent - 0.15)
                 end
 
                 lastActionTime = os.clock()
                 emitStatus(string.format("Playing (%d/%d)", idx, #actions))
+            end
+
+            -- Финальная докачка отложенных апгрейдов (до 4 сек), если они ещё остались в очереди
+            local drainEnd = os.clock() + 4.0
+            while #pendingUpgrades > 0 and os.clock() < drainEnd and State.Playing do
+                flushPendingUpgrades()
+                task.wait(0.25)
             end
 
             emitLog("Макрос полностью выполнен!", Color3.fromRGB(120, 235, 170))
