@@ -70,7 +70,7 @@ local CONFIG = {
     UpgradeMaxWaitSec = 6.0,
     UpgradeRetryInterval = 0.30,
     AbilityUiWaitSec = 1.25,
-    MaxLogLines = 250,
+    MaxLogLines = 400,
 
     -- Параметры умной 360° спирали постановки (в студах)
     SpiralMinRadius = 0.06,

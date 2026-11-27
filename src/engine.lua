@@ -152,43 +152,69 @@ return function(C)
         return bestHash, bestObj
     end
 
-    local function getTowerPathLevel(towerObj, path)
-        if type(towerObj) ~= "table" or type(path) ~= "number" then return nil end
+    local function extractLevelFromTable(tbl, path)
+        if type(tbl) ~= "table" then return nil end
 
         local pathKey = "Path" .. tostring(path)
-        local pathLevelKey = pathKey .. "Level"
+        local namedPrefix = (path == 1 and "Top") or (path == 2 and "Bottom") or nil
 
-        local lh = rawget(towerObj, "LevelHandler")
-        if type(lh) == "table" then
-            local v = rawget(lh, pathLevelKey)
-            if type(v) == "number" then return v end
+        local fieldCandidates = {
+            pathKey .. "Level",
+            pathKey,
+            pathKey .. "Upgrades"
+        }
+        if namedPrefix then
+            table.insert(fieldCandidates, namedPrefix .. "PathLevel")
+            table.insert(fieldCandidates, namedPrefix .. "Path")
+        end
 
-            v = rawget(lh, pathKey)
-            if type(v) == "number" then return v end
-
-            for _, tblKey in ipairs({ "Levels", "PathLevels" }) do
-                local tbl = rawget(lh, tblKey)
-                if type(tbl) == "table" and type(tbl[path]) == "number" then
-                    return tbl[path]
-                end
+        for _, k in ipairs(fieldCandidates) do
+            local v = rawget(tbl, k)
+            if type(v) == "number" then
+                return v
             end
+        end
 
-            local okFn, fn = pcall(function() return lh.GetLevelOnPath end)
+        for _, tblKey in ipairs({ "Levels", "PathLevels", "Upgrades", "UpgradeLevels" }) do
+            local sub = rawget(tbl, tblKey)
+            if type(sub) == "table" and type(sub[path]) == "number" then
+                return sub[path]
+            end
+        end
+
+        for _, fnName in ipairs({ "GetLevelOnPath", "GetPathLevel", "GetLevel" }) do
+            local okFn, fn = pcall(function() return tbl[fnName] end)
             if okFn and type(fn) == "function" then
-                local okLvl, lvl = pcall(fn, lh, path)
+                local okLvl, lvl = pcall(fn, tbl, path)
                 if okLvl and type(lvl) == "number" then
                     return lvl
                 end
             end
         end
 
-        local direct = rawget(towerObj, pathLevelKey)
-        if type(direct) == "number" then return direct end
+        return nil
+    end
 
-        for _, tblKey in ipairs({ "Levels", "UpgradeLevels" }) do
-            local tbl = rawget(towerObj, tblKey)
-            if type(tbl) == "table" and type(tbl[path]) == "number" then
-                return tbl[path]
+    local function getTowerPathLevel(towerObj, path)
+        if type(towerObj) ~= "table" or type(path) ~= "number" then return nil end
+
+        local lh = rawget(towerObj, "LevelHandler")
+        local lvl = extractLevelFromTable(lh, path)
+        if lvl ~= nil then return lvl end
+
+        lvl = extractLevelFromTable(towerObj, path)
+        if lvl ~= nil then return lvl end
+
+        for k, v in pairs(towerObj) do
+            if type(k) == "string" and type(v) == "table" and v ~= lh then
+                local low = string.lower(k)
+                if string.find(low, "level", 1, true)
+                    or string.find(low, "upgrade", 1, true)
+                    or string.find(low, "path", 1, true)
+                then
+                    lvl = extractLevelFromTable(v, path)
+                    if lvl ~= nil then return lvl end
+                end
             end
         end
 
@@ -197,19 +223,30 @@ return function(C)
 
     local function formatTowerKeysSummary(towerObj)
         local keys = {}
-        for k in pairs(towerObj) do
-            table.insert(keys, tostring(k))
+        local subParts = {}
+        for k, v in pairs(towerObj) do
+            local ks = tostring(k)
+            table.insert(keys, ks)
+            if type(v) == "table" and type(k) == "string" then
+                local low = string.lower(k)
+                if string.find(low, "level", 1, true)
+                    or string.find(low, "upgrade", 1, true)
+                    or string.find(low, "path", 1, true)
+                then
+                    local sk = {}
+                    for subKey in pairs(v) do
+                        table.insert(sk, tostring(subKey))
+                    end
+                    table.sort(sk)
+                    table.insert(subParts, ks .. ": {" .. table.concat(sk, ", ") .. "}")
+                end
+            end
         end
         table.sort(keys)
         local msg = "Tower keys: " .. table.concat(keys, ", ")
-        local lh = rawget(towerObj, "LevelHandler")
-        if type(lh) == "table" then
-            local lhKeys = {}
-            for k in pairs(lh) do
-                table.insert(lhKeys, tostring(k))
-            end
-            table.sort(lhKeys)
-            msg = msg .. " | LevelHandler: " .. table.concat(lhKeys, ", ")
+        if #subParts > 0 then
+            table.sort(subParts)
+            msg = msg .. " | Subtables: " .. table.concat(subParts, "; ")
         end
         return msg
     end
@@ -944,6 +981,11 @@ return function(C)
                     if minGap > 0 and sinceLast < minGap then
                         task.wait(minGap - sinceLast)
                     end
+                elseif lastActionTime > 0 and string.find(string.lower(act.RemoteName or ""), "towerupgraderequest", 1, true) ~= nil then
+                    local sinceLast = os.clock() - lastActionTime
+                    if sinceLast < 0.22 then
+                        task.wait(0.22 - sinceLast)
+                    end
                 end
 
                 local remote = resolveInstance(act.RemotePath)
@@ -1136,7 +1178,14 @@ return function(C)
 
                                     if towerObj and startLvl == nil and not dumpedTowerKeys then
                                         dumpedTowerKeys = true
-                                        emitLog("[DEBUG] " .. formatTowerKeysSummary(towerObj), Color3.fromRGB(160, 200, 255))
+                                        local summary = formatTowerKeysSummary(towerObj)
+                                        emitLog("[DEBUG] " .. summary, Color3.fromRGB(160, 200, 255))
+                                        pcall(function()
+                                            if writefile then
+                                                C.ensureFolder()
+                                                writefile(CONFIG.Folder .. "/tower_debug.txt", summary)
+                                            end
+                                        end)
                                     end
 
                                     if startLvl ~= nil then
@@ -1152,7 +1201,8 @@ return function(C)
                                             for i = 1, count do
                                                 callArgs[i] = unpacked[i]
                                             end
-                                            callArgs[3] = targetLvl - curLvl
+                                            local remaining = targetLvl - curLvl
+                                            callArgs[3] = (upAttempt >= 3 and remaining > 1) and 1 or remaining
 
                                             local callOk, res = pcall(function()
                                                 if act.Method == "FireServer" then
