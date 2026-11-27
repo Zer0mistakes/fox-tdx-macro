@@ -126,11 +126,11 @@ return function(C)
     end
 
     local function findTowerHashInMemory(placePos, usedSet, rejectCountVal)
-        if not placePos or not getgc then return nil end
+        if not placePos or not getgc then return nil, nil end
 
-        local bestHash, bestDist = nil, 4.5
+        local bestHash, bestObj, bestDist = nil, nil, 4.5
         local ok, gc = pcall(getgc, true)
-        if not ok or type(gc) ~= "table" then return nil end
+        if not ok or type(gc) ~= "table" then return nil, nil end
 
         for _, obj in ipairs(gc) do
             if type(obj) == "table" and rawget(obj, "EntityClass") == "Tower" then
@@ -142,13 +142,76 @@ return function(C)
                         if dist < bestDist then
                             bestDist = dist
                             bestHash = hash
+                            bestObj = obj
                         end
                     end
                 end
             end
         end
 
-        return bestHash
+        return bestHash, bestObj
+    end
+
+    local function getTowerPathLevel(towerObj, path)
+        if type(towerObj) ~= "table" or type(path) ~= "number" then return nil end
+
+        local pathKey = "Path" .. tostring(path)
+        local pathLevelKey = pathKey .. "Level"
+
+        local lh = rawget(towerObj, "LevelHandler")
+        if type(lh) == "table" then
+            local v = rawget(lh, pathLevelKey)
+            if type(v) == "number" then return v end
+
+            v = rawget(lh, pathKey)
+            if type(v) == "number" then return v end
+
+            for _, tblKey in ipairs({ "Levels", "PathLevels" }) do
+                local tbl = rawget(lh, tblKey)
+                if type(tbl) == "table" and type(tbl[path]) == "number" then
+                    return tbl[path]
+                end
+            end
+
+            local okFn, fn = pcall(function() return lh.GetLevelOnPath end)
+            if okFn and type(fn) == "function" then
+                local okLvl, lvl = pcall(fn, lh, path)
+                if okLvl and type(lvl) == "number" then
+                    return lvl
+                end
+            end
+        end
+
+        local direct = rawget(towerObj, pathLevelKey)
+        if type(direct) == "number" then return direct end
+
+        for _, tblKey in ipairs({ "Levels", "UpgradeLevels" }) do
+            local tbl = rawget(towerObj, tblKey)
+            if type(tbl) == "table" and type(tbl[path]) == "number" then
+                return tbl[path]
+            end
+        end
+
+        return nil
+    end
+
+    local function formatTowerKeysSummary(towerObj)
+        local keys = {}
+        for k in pairs(towerObj) do
+            table.insert(keys, tostring(k))
+        end
+        table.sort(keys)
+        local msg = "Tower keys: " .. table.concat(keys, ", ")
+        local lh = rawget(towerObj, "LevelHandler")
+        if type(lh) == "table" then
+            local lhKeys = {}
+            for k in pairs(lh) do
+                table.insert(lhKeys, tostring(k))
+            end
+            table.sort(lhKeys)
+            msg = msg .. " | LevelHandler: " .. table.concat(lhKeys, ", ")
+        end
+        return msg
     end
 
     local function serializeValue(v)
@@ -841,6 +904,8 @@ return function(C)
             local lastWasPlace = false
             local towerIdMap = {}
             local towerTypeMap = {}
+            local towerObjMap = {}
+            local dumpedTowerKeys = false
             local usedLiveHashes = {}
             local placedRecords = {}
 
@@ -951,10 +1016,10 @@ return function(C)
                             local serverAccepted = (act.Method == "FireServer") or (retVal ~= nil and retVal ~= false)
 
                             if serverAccepted then
-                                local liveHash = nil
+                                local liveHash, liveObj = nil, nil
                                 local hashWaitStart = os.clock()
                                 while not liveHash and (os.clock() - hashWaitStart) < 1.0 do
-                                    liveHash = findTowerHashInMemory(placePos, usedLiveHashes, countVal)
+                                    liveHash, liveObj = findTowerHashInMemory(placePos, usedLiveHashes, countVal)
                                     if not liveHash then task.wait(0.12) end
                                 end
 
@@ -970,6 +1035,9 @@ return function(C)
                                 if liveHash then
                                     usedLiveHashes[liveHash] = true
                                     lastTargetTowerId = liveHash
+                                    if liveObj then
+                                        towerObjMap[liveHash] = liveObj
+                                    end
                                     if towerName then
                                         towerTypeMap[liveHash] = towerName
                                     end
@@ -1059,11 +1127,88 @@ return function(C)
                                 end
                             else
                                 local isUpgrade = string.find(string.lower(act.RemoteName or ""), "towerupgraderequest", 1, true) ~= nil
-                                local maxWait = (isUpgrade and act.Method == "InvokeServer") and 5.0 or 0
-                                local deadline = os.clock() + maxWait
-                                local done = false
+                                if isUpgrade then
+                                    local liveId = unpacked[1]
+                                    local path = unpacked[2]
+                                    local reqCount = (type(unpacked[3]) == "number" and unpacked[3] >= 1) and unpacked[3] or 1
+                                    local towerObj = towerObjMap[liveId]
+                                    local startLvl = (towerObj and type(path) == "number") and getTowerPathLevel(towerObj, path) or nil
 
-                                repeat
+                                    if towerObj and startLvl == nil and not dumpedTowerKeys then
+                                        dumpedTowerKeys = true
+                                        emitLog("[DEBUG] " .. formatTowerKeysSummary(towerObj), Color3.fromRGB(160, 200, 255))
+                                    end
+
+                                    if startLvl ~= nil then
+                                        local targetLvl = startLvl + reqCount
+                                        local curLvl = startLvl
+                                        local deadline = os.clock() + (CONFIG.UpgradeMaxWaitSec or 6.0)
+                                        local upAttempt = 0
+                                        local callErrMsg = nil
+
+                                        while curLvl < targetLvl and os.clock() < deadline and State.Playing do
+                                            upAttempt += 1
+                                            local callArgs = {}
+                                            for i = 1, count do
+                                                callArgs[i] = unpacked[i]
+                                            end
+                                            callArgs[3] = targetLvl - curLvl
+
+                                            local callOk, res = pcall(function()
+                                                if act.Method == "FireServer" then
+                                                    remote:FireServer(table.unpack(callArgs, 1, count))
+                                                    return true
+                                                elseif act.Method == "InvokeServer" then
+                                                    return remote:InvokeServer(table.unpack(callArgs, 1, count))
+                                                end
+                                                return true
+                                            end)
+
+                                            if not callOk then
+                                                callErrMsg = tostring(res)
+                                                emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, callErrMsg), Color3.fromRGB(255, 100, 100))
+                                                break
+                                            end
+
+                                            task.wait(CONFIG.UpgradeRetryInterval or 0.30)
+                                            curLvl = getTowerPathLevel(towerObj, path) or curLvl
+                                        end
+
+                                        if not callErrMsg then
+                                            if curLvl >= targetLvl then
+                                                local extra = upAttempt > 1 and string.format(" [попытка #%d]", upAttempt) or ""
+                                                emitLog(
+                                                    string.format("[%d/%d] PLAY %s(%s) [L%d->L%d]%s%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), startLvl, curLvl, extra, remapNote),
+                                                    Color3.fromRGB(130, 235, 145)
+                                                )
+                                            else
+                                                emitLog(
+                                                    string.format("[%d/%d] FAIL %s(%s) [L%d->L%d/%d]%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), startLvl, curLvl, targetLvl, remapNote),
+                                                    Color3.fromRGB(255, 140, 100)
+                                                )
+                                            end
+                                        end
+                                    else
+                                        local callOk, res = pcall(function()
+                                            if act.Method == "FireServer" then
+                                                remote:FireServer(table.unpack(unpacked, 1, count))
+                                                return true
+                                            elseif act.Method == "InvokeServer" then
+                                                return remote:InvokeServer(table.unpack(unpacked, 1, count))
+                                            end
+                                            return true
+                                        end)
+
+                                        if callOk then
+                                            emitLog(
+                                                string.format("[%d/%d] PLAY %s(%s)%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), remapNote),
+                                                Color3.fromRGB(130, 235, 145)
+                                            )
+                                        else
+                                            emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, tostring(res)), Color3.fromRGB(255, 100, 100))
+                                        end
+                                    end
+                                else
                                     local callOk, res = pcall(function()
                                         if act.Method == "FireServer" then
                                             remote:FireServer(table.unpack(unpacked, 1, count))
@@ -1074,31 +1219,14 @@ return function(C)
                                         return true
                                     end)
 
-                                    if not callOk then
-                                        emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, tostring(res)), Color3.fromRGB(255, 100, 100))
-                                        done = true
-                                        break
-                                    end
-
-                                    if act.Method == "FireServer" or (res ~= nil and res ~= false) then
+                                    if callOk then
                                         emitLog(
                                             string.format("[%d/%d] PLAY %s(%s)%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), remapNote),
                                             Color3.fromRGB(130, 235, 145)
                                         )
-                                        done = true
-                                        break
+                                    else
+                                        emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, tostring(res)), Color3.fromRGB(255, 100, 100))
                                     end
-
-                                    if os.clock() < deadline then
-                                        task.wait(0.25)
-                                    end
-                                until os.clock() >= deadline or not State.Playing
-
-                                if not done then
-                                    emitLog(
-                                        string.format("[%d/%d] FAIL %s(%s)%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), remapNote),
-                                        Color3.fromRGB(255, 140, 100)
-                                    )
                                 end
                             end
                         end

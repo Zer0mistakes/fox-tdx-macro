@@ -59,14 +59,16 @@ end
 -- ================= КОНФИГ =================
 local CONFIG = {
     Folder = "FoxMacros",
-    SameTowerGapMin = 0.10,
-    SameTowerGapMax = 0.25,
+    SameTowerGapMin = 0.18,
+    SameTowerGapMax = 0.32,
     SwitchTowerGapMin = 0.40,
     SwitchTowerGapMax = 0.85,
     PostPlaceGapMin = 0.22,
     PostPlaceGapMax = 0.48,
     PlaceMaxWaitSec = 8.5,
     PlaceRetryInterval = 0.16,
+    UpgradeMaxWaitSec = 6.0,
+    UpgradeRetryInterval = 0.30,
     AbilityUiWaitSec = 1.25,
     MaxLogLines = 250,
 
