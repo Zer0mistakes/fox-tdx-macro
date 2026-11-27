@@ -170,24 +170,24 @@ return function(C)
         return bestHash, bestObj
     end
 
-    -- Кэшируемый детектор полей уровня башни (заполняется либо быстрым поиском, либо авто-диффом на первом апгрейде)
+    -- Кэшируемый детектор полей уровня башни (заполняется либо быстрым поиском, либо авто-диффом до глубины 3)
     local detectedAccessor = nil
 
-    local function readByAccessor(towerObj, acc, path)
-        if type(towerObj) ~= "table" or not acc then return nil end
-        local target = acc.subKey and rawget(towerObj, acc.subKey) or towerObj
-        if type(target) ~= "table" then return nil end
-
-        local spec = acc.pathFields[path]
-        if type(spec) == "string" then
-            local v = rawget(target, spec)
-            if type(v) == "number" then return v end
-        elseif type(spec) == "table" and spec.nestedKey then
-            local sub = rawget(target, spec.nestedKey)
-            if type(sub) == "table" and type(sub[path]) == "number" then
-                return sub[path]
-            end
+    local function readPathChain(root, chain)
+        local cur = root
+        for i = 1, #chain do
+            if type(cur) ~= "table" then return nil end
+            cur = rawget(cur, chain[i])
         end
+        return cur
+    end
+
+    local function readByAccessor(towerObj, acc, path)
+        if type(towerObj) ~= "table" or not acc or not acc.chains then return nil end
+        local chain = acc.chains[path]
+        if not chain then return nil end
+        local v = readPathChain(towerObj, chain)
+        if type(v) == "number" then return v end
         return nil
     end
 
@@ -274,34 +274,45 @@ return function(C)
         CurrentAnimation = true,
         AnimationsFlattened = true,
         Animations = true,
-        Parent = true
+        Parent = true,
+        Character = true,
+        Model = true,
+        Rig = true
     }
 
     local function snapshotZeroFields(towerObj)
         local snap = {}
         if type(towerObj) ~= "table" then return snap end
 
-        local function scanTable(tbl, subKey)
+        local visited = {}
+        local function scanTable(tbl, chain, depth)
+            if depth > 3 or visited[tbl] then return end
+            visited[tbl] = true
+
             for k, v in pairs(tbl) do
-                if type(k) == "string" and not IGNORED_SUBTABLES[k] then
+                local isValidKey = (type(k) == "string" and not IGNORED_SUBTABLES[k]) or (k == 1 or k == 2)
+                if isValidKey then
+                    local nextChain = {}
+                    for i = 1, #chain do nextChain[i] = chain[i] end
+                    nextChain[#nextChain + 1] = k
+
                     if v == 0 then
-                        table.insert(snap, { subKey = subKey, fieldKey = k })
-                    elseif type(v) == "table" then
-                        if v[1] == 0 and v[2] == 0 then
-                            table.insert(snap, { subKey = subKey, nestedKey = k })
-                        elseif not subKey then
-                            scanTable(v, k)
-                        end
+                        table.insert(snap, { chain = nextChain })
+                    elseif type(v) == "table" and depth < 3 then
+                        scanTable(v, nextChain, depth + 1)
                     end
                 end
             end
         end
 
-        scanTable(towerObj, nil)
+        scanTable(towerObj, {}, 1)
         return snap
     end
 
     local function inferCounterpartKey(key, path)
+        if key == 1 or key == 2 then
+            return (path == 1) and 2 or 1
+        end
         if type(key) ~= "string" then return nil end
         local other = (path == 1) and "2" or "1"
         local cur = tostring(path)
@@ -321,92 +332,98 @@ return function(C)
         return nil
     end
 
+    local function formatChain(chain)
+        local parts = {}
+        for i = 1, #chain do
+            parts[i] = tostring(chain[i])
+        end
+        return table.concat(parts, ".")
+    end
+
     local function discoverFieldFromDiff(towerObj, snap, path)
         if type(towerObj) ~= "table" or type(snap) ~= "table" then return false end
 
-        local bestEntry, bestVal = nil, nil
+        local bestChain, bestVal = nil, nil
         for _, entry in ipairs(snap) do
-            local target = entry.subKey and rawget(towerObj, entry.subKey) or towerObj
-            if type(target) == "table" then
-                if entry.nestedKey then
-                    local sub = rawget(target, entry.nestedKey)
-                    local val = type(sub) == "table" and sub[path] or nil
-                    if type(val) == "number" and val >= 1 and val <= 5 and val == math.floor(val) then
-                        bestEntry = entry
-                        bestVal = val
-                        break
-                    end
-                elseif entry.fieldKey then
-                    local val = rawget(target, entry.fieldKey)
-                    if type(val) == "number" and val >= 1 and val <= 5 and val == math.floor(val) then
-                        local low = string.lower(entry.fieldKey)
-                        local priority = string.find(low, "level", 1, true)
-                            or string.find(low, "path", 1, true)
-                            or string.find(low, "upgrade", 1, true)
-                        bestEntry = entry
-                        bestVal = val
-                        if priority then break end
-                    end
-                end
+            local val = readPathChain(towerObj, entry.chain)
+            if type(val) == "number" and val >= 1 and val <= 5 and val == math.floor(val) then
+                local descLow = string.lower(formatChain(entry.chain))
+                local priority = string.find(descLow, "level", 1, true)
+                    or string.find(descLow, "path", 1, true)
+                    or string.find(descLow, "upgrade", 1, true)
+                bestChain = entry.chain
+                bestVal = val
+                if priority then break end
             end
         end
 
-        if not bestEntry then return false end
+        if not bestChain then return false end
 
-        local target = bestEntry.subKey and rawget(towerObj, bestEntry.subKey) or towerObj
-        local pathFields = {}
-        local desc = bestEntry.subKey and (bestEntry.subKey .. ".") or ""
+        local chains = {}
+        chains[path] = bestChain
 
-        if bestEntry.nestedKey then
-            pathFields[1] = { nestedKey = bestEntry.nestedKey }
-            pathFields[2] = { nestedKey = bestEntry.nestedKey }
-            desc = desc .. bestEntry.nestedKey .. "[path]"
-        else
-            pathFields[path] = bestEntry.fieldKey
-            local otherPath = (path == 1) and 2 or 1
-            local otherKey = inferCounterpartKey(bestEntry.fieldKey, path)
-            if otherKey and type(rawget(target, otherKey)) == "number" then
-                pathFields[otherPath] = otherKey
+        local otherPath = (path == 1) and 2 or 1
+        local lastKey = bestChain[#bestChain]
+        local otherLast = inferCounterpartKey(lastKey, path)
+        if otherLast ~= nil then
+            local otherChain = {}
+            for i = 1, #bestChain - 1 do otherChain[i] = bestChain[i] end
+            otherChain[#otherChain + 1] = otherLast
+            if type(readPathChain(towerObj, otherChain)) == "number" then
+                chains[otherPath] = otherChain
             end
-            desc = desc .. bestEntry.fieldKey
         end
 
-        detectedAccessor = {
-            subKey = bestEntry.subKey,
-            pathFields = pathFields
-        }
-
-        emitLog(string.format("[AUTO] Обнаружено поле уровня: %s (сейчас L%d)", desc, bestVal), Color3.fromRGB(115, 220, 255))
+        detectedAccessor = { chains = chains }
+        emitLog(string.format("[AUTO] Обнаружено поле уровня: %s (сейчас L%d)", formatChain(bestChain), bestVal), Color3.fromRGB(115, 220, 255))
         return true
     end
 
     local function formatTowerKeysSummary(towerObj)
         local keys = {}
         local subParts = {}
-        for k, v in pairs(towerObj) do
-            local ks = tostring(k)
-            table.insert(keys, ks)
-            if type(v) == "table" and type(k) == "string" and not IGNORED_SUBTABLES[k] then
-                local low = string.lower(k)
-                if string.find(low, "level", 1, true)
-                    or string.find(low, "upgrade", 1, true)
-                    or string.find(low, "path", 1, true)
-                    or string.find(low, "handler", 1, true)
-                then
-                    local sk = {}
-                    for subKey in pairs(v) do
-                        table.insert(sk, tostring(subKey))
-                    end
-                    table.sort(sk)
-                    table.insert(subParts, ks .. ": {" .. table.concat(sk, ", ") .. "}")
+        local visited = {}
+
+        local function collectKeys(tbl, prefix, depth)
+            if type(tbl) ~= "table" or depth > 2 or visited[tbl] then return end
+            visited[tbl] = true
+            local list = {}
+            for k, v in pairs(tbl) do
+                local ks = tostring(k)
+                table.insert(list, ks .. "=" .. typeof(v))
+                if type(v) == "table" and depth < 2 and not IGNORED_SUBTABLES[k] then
+                    collectKeys(v, (prefix ~= "" and (prefix .. ".") or "") .. ks, depth + 1)
                 end
             end
+            table.sort(list)
+            if prefix == "" then
+                keys = list
+            else
+                table.insert(subParts, prefix .. ": {" .. table.concat(list, ", ") .. "}")
+            end
         end
-        table.sort(keys)
+
+        collectKeys(towerObj, "", 1)
+
+        local mt = getmetatable(towerObj)
+        local mtKeys = {}
+        if type(mt) == "table" then
+            local idx = rawget(mt, "__index")
+            if type(idx) == "table" then
+                for k, v in pairs(idx) do
+                    table.insert(mtKeys, tostring(k) .. "=" .. typeof(v))
+                end
+                table.sort(mtKeys)
+            end
+        end
+
         local msg = "Tower keys: " .. table.concat(keys, ", ")
         if #subParts > 0 then
             table.sort(subParts)
-            msg = msg .. " | Subtables: " .. table.concat(subParts, "; ")
+            msg = msg .. "\nSubtables:\n" .. table.concat(subParts, "\n")
+        end
+        if #mtKeys > 0 then
+            msg = msg .. "\nMetatable __index: " .. table.concat(mtKeys, ", ")
         end
         return msg
     end
@@ -1417,32 +1434,30 @@ return function(C)
                                 local upAttempt = 0
                                 local callErrMsg = nil
 
-                                -- Автоопределение поля уровня башни на первом апгрейде через diff нулевых полей
+                                -- Автоопределение поля уровня башни на первом апгрейде через diff нулевых полей (до глубины 3)
                                 if towerObj and type(upPath) == "number" and startLvl == nil and not autoDiscoveryDone then
                                     local snap = snapshotZeroFields(towerObj)
-                                    if #snap > 0 then
-                                        upAttempt = 1
-                                        local callOk, res = sendUpgradeStep(remote, act.Method, unpacked, count, reqCount)
-                                        lastTowerUpgradeAt[liveId] = os.clock()
-                                        if not callOk then
-                                            callErrMsg = tostring(res)
-                                            emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, callErrMsg), Color3.fromRGB(255, 100, 100))
+                                    upAttempt = 1
+                                    local callOk, res = sendUpgradeStep(remote, act.Method, unpacked, count, reqCount)
+                                    lastTowerUpgradeAt[liveId] = os.clock()
+                                    if not callOk then
+                                        callErrMsg = tostring(res)
+                                        emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, callErrMsg), Color3.fromRGB(255, 100, 100))
+                                    else
+                                        task.wait(CONFIG.UpgradeRetryInterval or 0.35)
+                                        autoDiscoveryDone = true
+                                        if #snap > 0 and discoverFieldFromDiff(towerObj, snap, upPath) then
+                                            startLvl = 0
+                                            curLvl = getTowerPathLevel(towerObj, upPath) or 0
                                         else
-                                            task.wait(CONFIG.UpgradeRetryInterval or 0.35)
-                                            autoDiscoveryDone = true
-                                            if discoverFieldFromDiff(towerObj, snap, upPath) then
-                                                startLvl = 0
-                                                curLvl = getTowerPathLevel(towerObj, upPath) or 0
-                                            else
-                                                local summary = formatTowerKeysSummary(towerObj)
-                                                emitLog("[DEBUG] " .. summary, Color3.fromRGB(160, 200, 255))
-                                                pcall(function()
-                                                    if writefile then
-                                                        C.ensureFolder()
-                                                        writefile(CONFIG.Folder .. "/tower_debug.txt", summary)
-                                                    end
-                                                end)
-                                            end
+                                            local summary = formatTowerKeysSummary(towerObj)
+                                            emitLog("[DEBUG] Поле уровня не найдено (сохранено в tower_debug.txt)", Color3.fromRGB(160, 200, 255))
+                                            pcall(function()
+                                                if writefile then
+                                                    C.ensureFolder()
+                                                    writefile(CONFIG.Folder .. "/tower_debug.txt", summary)
+                                                end
+                                            end)
                                         end
                                     end
                                 end
@@ -1501,54 +1516,20 @@ return function(C)
                                             end
                                         end
                                     else
-                                        -- Резервная проверка по списанию Cash, если память башни не читается
-                                        local startCash = getPlayerCash()
-                                        local cashDeadline = os.clock() + (CONFIG.UpgradeMaxWaitSec or 10.0)
-                                        local spentCash = false
-                                        local cashAttempt = upAttempt
-
-                                        if cashAttempt == 0 then
-                                            cashAttempt = 1
+                                        -- Если уровень в памяти не читается, отправляем ровно 1 раз (без опасных слепых ретраев)
+                                        if upAttempt == 0 then
                                             local callOk, res = sendUpgradeStep(remote, act.Method, unpacked, count, reqCount)
                                             lastTowerUpgradeAt[liveId] = os.clock()
                                             if not callOk then
                                                 callErrMsg = tostring(res)
                                                 emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, callErrMsg), Color3.fromRGB(255, 100, 100))
-                                            else
-                                                task.wait(CONFIG.UpgradeRetryInterval or 0.35)
-                                            end
-                                        end
-
-                                        if not callErrMsg and startCash ~= nil then
-                                            local curCash = getPlayerCash()
-                                            if curCash ~= nil and curCash < startCash then
-                                                spentCash = true
-                                            else
-                                                while os.clock() < cashDeadline and State.Playing do
-                                                    cashAttempt += 1
-                                                    local stepAmt = (cashAttempt >= 2 and reqCount > 1) and 1 or reqCount
-                                                    local callOk, res = sendUpgradeStep(remote, act.Method, unpacked, count, stepAmt)
-                                                    lastTowerUpgradeAt[liveId] = os.clock()
-                                                    if not callOk then
-                                                        callErrMsg = tostring(res)
-                                                        emitLog(string.format("[%d/%d] ERR %s: %s", idx, #actions, act.RemoteName, callErrMsg), Color3.fromRGB(255, 100, 100))
-                                                        break
-                                                    end
-                                                    task.wait(CONFIG.UpgradeRetryInterval or 0.35)
-                                                    curCash = getPlayerCash()
-                                                    if curCash ~= nil and curCash < startCash then
-                                                        spentCash = true
-                                                        break
-                                                    end
-                                                end
                                             end
                                         end
 
                                         if not callErrMsg then
-                                            local extra = (cashAttempt > 1 and spentCash) and string.format(" [cash-ok #%d]", cashAttempt) or ""
                                             emitLog(
-                                                string.format("[%d/%d] PLAY %s(%s)%s%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), extra, remapNote),
-                                                (startCash == nil or spentCash) and Color3.fromRGB(130, 235, 145) or Color3.fromRGB(255, 185, 85)
+                                                string.format("[%d/%d] PLAY %s(%s)%s", idx, #actions, act.RemoteName, formatArgsPreview(unpacked, count), remapNote),
+                                                Color3.fromRGB(130, 235, 145)
                                             )
                                         end
                                     end
