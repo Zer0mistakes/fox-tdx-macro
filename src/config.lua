@@ -7,6 +7,7 @@ local GuiService = game:GetService("GuiService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -51,7 +52,7 @@ end
 
 local UiParent = getUiParent()
 
-for _, name in ipairs({ "FoxMacro_Main", "FoxMacro_Log", "FoxMacro_NL" }) do
+for _, name in ipairs({ "FoxMacro_Main", "FoxMacro_Log", "FoxMacro_NL", "FoxMacro_Dock" }) do
     local old = UiParent:FindFirstChild(name) or PlayerGui:FindFirstChild(name)
     if old then old:Destroy() end
 end
@@ -157,7 +158,8 @@ return {
         GuiService = GuiService,
         UserInputService = UserInputService,
         CoreGui = CoreGui,
-        TweenService = TweenService
+        TweenService = TweenService,
+        RunService = RunService
     },
     LocalPlayer = LocalPlayer,
     PlayerGui = PlayerGui,

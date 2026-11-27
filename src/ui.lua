@@ -9,22 +9,105 @@ return function(C, Engine)
     local UI = {}
 
     local THEME = {
-        BgMain = Color3.fromRGB(11, 14, 20),
-        BgSidebar = Color3.fromRGB(8, 10, 15),
-        BgCard = Color3.fromRGB(15, 19, 27),
-        BgInput = Color3.fromRGB(19, 24, 34),
-        BgNavActive = Color3.fromRGB(28, 34, 46),
-        Border = Color3.fromRGB(26, 32, 44),
-        Divider = Color3.fromRGB(22, 27, 37),
-        Accent = Color3.fromRGB(76, 130, 255),
-        AccentDim = Color3.fromRGB(52, 92, 185),
-        Danger = Color3.fromRGB(220, 68, 76),
-        Success = Color3.fromRGB(64, 196, 128),
-        Warning = Color3.fromRGB(245, 185, 80),
-        TextPrimary = Color3.fromRGB(235, 240, 250),
-        TextMuted = Color3.fromRGB(125, 136, 158),
-        TextSection = Color3.fromRGB(88, 98, 118)
+        BgMain = Color3.fromRGB(13, 12, 16),
+        BgSidebar = Color3.fromRGB(9, 9, 12),
+        BgCard = Color3.fromRGB(18, 17, 22),
+        BgInput = Color3.fromRGB(24, 22, 29),
+        BgNavActive = Color3.fromRGB(34, 27, 24),
+        Border = Color3.fromRGB(40, 35, 34),
+        Divider = Color3.fromRGB(28, 25, 28),
+        Accent = Color3.fromRGB(255, 132, 46),
+        AccentBright = Color3.fromRGB(255, 172, 86),
+        AccentDim = Color3.fromRGB(185, 84, 24),
+        Danger = Color3.fromRGB(224, 68, 76),
+        DangerBtn = Color3.fromRGB(128, 40, 46),
+        Success = Color3.fromRGB(68, 204, 132),
+        SuccessBtn = Color3.fromRGB(38, 114, 74),
+        Warning = Color3.fromRGB(255, 196, 84),
+        LogDefault = Color3.fromRGB(175, 228, 175),
+        TextPrimary = Color3.fromRGB(244, 240, 236),
+        TextMuted = Color3.fromRGB(148, 140, 138),
+        TextSection = Color3.fromRGB(102, 95, 96)
     }
+
+    local FOX_VERTS = {
+        EL = { 0.18, 0.12 }, ER = { 0.82, 0.12 },
+        TL = { 0.14, 0.44 }, TR = { 0.86, 0.44 },
+        FL = { 0.37, 0.30 }, FR = { 0.63, 0.30 },
+        BC = { 0.50, 0.42 },
+        CL = { 0.20, 0.62 }, CR = { 0.80, 0.62 },
+        SL = { 0.41, 0.60 }, SR = { 0.59, 0.60 },
+        NT = { 0.50, 0.86 }
+    }
+
+    local FOX_EDGES = {
+        { "EL", "FL" }, { "ER", "FR" },
+        { "EL", "TL" }, { "ER", "TR" },
+        { "FL", "TL" }, { "FR", "TR" },
+        { "FL", "BC" }, { "FR", "BC" },
+        { "TL", "CL" }, { "TR", "CR" },
+        { "BC", "SL" }, { "BC", "SR" },
+        { "CL", "SL" }, { "CR", "SR" },
+        { "CL", "NT" }, { "CR", "NT" }
+    }
+
+    local function buildVectorFox(parent, sizePx, thickness)
+        local box = Instance.new("Frame")
+        box.Size = UDim2.fromOffset(sizePx, sizePx)
+        box.Position = UDim2.fromScale(0.5, 0.5)
+        box.AnchorPoint = Vector2.new(0.5, 0.5)
+        box.BackgroundTransparency = 1
+        box.Parent = parent
+
+        for _, edge in ipairs(FOX_EDGES) do
+            local p1, p2 = FOX_VERTS[edge[1]], FOX_VERTS[edge[2]]
+            local mx, my = (p1[1] + p2[1]) * 0.5, (p1[2] + p2[2]) * 0.5
+            local dx, dy = p2[1] - p1[1], p2[2] - p1[2]
+            local len = math.sqrt(dx * dx + dy * dy)
+            local deg = math.deg(math.atan2(dy, dx))
+
+            local seg = Instance.new("Frame")
+            seg.AnchorPoint = Vector2.new(0.5, 0.5)
+            seg.Position = UDim2.fromScale(mx, my)
+            seg.Size = UDim2.new(len, 0, 0, thickness or 1.5)
+            seg.Rotation = deg
+            seg.BackgroundColor3 = Color3.new(1, 1, 1)
+            seg.BorderSizePixel = 0
+            seg.Parent = box
+
+            local c = Instance.new("UICorner")
+            c.CornerRadius = UDim.new(1, 0)
+            c.Parent = seg
+
+            local g = Instance.new("UIGradient")
+            g.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, THEME.Accent),
+                ColorSequenceKeypoint.new(1, THEME.AccentBright)
+            })
+            g.Parent = seg
+        end
+
+        for _, info in ipairs({
+            { pos = UDim2.fromScale(0.34, 0.50), size = UDim2.fromScale(0.072, 0.072), col = THEME.AccentBright },
+            { pos = UDim2.fromScale(0.66, 0.50), size = UDim2.fromScale(0.072, 0.072), col = THEME.AccentBright },
+            { pos = UDim2.fromScale(0.50, 0.83), size = UDim2.fromScale(0.085, 0.085), col = THEME.Accent }
+        }) do
+            local d = Instance.new("Frame")
+            d.AnchorPoint = Vector2.new(0.5, 0.5)
+            d.Position = info.pos
+            d.Size = info.size
+            d.Rotation = 45
+            d.BackgroundColor3 = info.col
+            d.BorderSizePixel = 0
+            d.Parent = box
+
+            local dc = Instance.new("UICorner")
+            dc.CornerRadius = UDim.new(0, 1)
+            dc.Parent = d
+        end
+
+        return box
+    end
 
     local function tween(obj, dur, props, style, dir)
         if not obj then return nil end
@@ -83,6 +166,7 @@ return function(C, Engine)
         local Gui = Instance.new("ScreenGui")
         Gui.Name = "FoxMacro_NL"
         Gui.ResetOnSpawn = false
+        Gui.IgnoreGuiInset = true
         Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
         Gui.Parent = C.UiParent
         table.insert(Engine.IgnoredGuis, Gui)
@@ -97,6 +181,21 @@ return function(C, Engine)
         Root.Parent = Gui
         addCorner(Root, 10)
         addStroke(Root, THEME.Border, 1)
+
+        -- Верхняя огненно-оранжевая акцентная линия
+        local TopAccentStrip = Instance.new("Frame")
+        TopAccentStrip.Size = UDim2.new(1, 0, 0, 2)
+        TopAccentStrip.BackgroundColor3 = Color3.new(1, 1, 1)
+        TopAccentStrip.BorderSizePixel = 0
+        TopAccentStrip.ZIndex = 5
+        TopAccentStrip.Parent = Root
+        local stripGrad = Instance.new("UIGradient")
+        stripGrad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, THEME.AccentDim),
+            ColorSequenceKeypoint.new(0.5, THEME.Accent),
+            ColorSequenceKeypoint.new(1, THEME.AccentBright)
+        })
+        stripGrad.Parent = TopAccentStrip
 
         local RootScale = Instance.new("UIScale")
         RootScale.Scale = 0.94
@@ -129,16 +228,9 @@ return function(C, Engine)
         LogoBadge.BackgroundColor3 = THEME.BgNavActive
         LogoBadge.Parent = BrandBox
         addCorner(LogoBadge, 7)
-        addStroke(LogoBadge, THEME.Border, 1)
+        addStroke(LogoBadge, THEME.AccentDim, 1)
 
-        local LogoText = Instance.new("TextLabel")
-        LogoText.Size = UDim2.new(1, 0, 1, 0)
-        LogoText.BackgroundTransparency = 1
-        LogoText.Text = "FX"
-        LogoText.Font = Enum.Font.GothamBlack
-        LogoText.TextSize = 14
-        LogoText.TextColor3 = THEME.Accent
-        LogoText.Parent = LogoBadge
+        buildVectorFox(LogoBadge, 26, 1.4)
 
         local BrandName = Instance.new("TextLabel")
         BrandName.Size = UDim2.new(1, -60, 0, 18)
@@ -539,7 +631,7 @@ return function(C, Engine)
             local knob = Instance.new("Frame")
             knob.Size = UDim2.new(0, 14, 0, 14)
             knob.Position = UDim2.new(0, 2, 0.5, -7)
-            knob.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
+            knob.BackgroundColor3 = THEME.TextPrimary
             knob.Parent = track
             addCorner(knob, 7)
 
@@ -615,7 +707,7 @@ return function(C, Engine)
             dot.Size = UDim2.new(0, 10, 0, 10)
             dot.AnchorPoint = Vector2.new(0.5, 0.5)
             dot.Position = UDim2.new(0, 0, 0.5, 0)
-            dot.BackgroundColor3 = Color3.fromRGB(235, 242, 255)
+            dot.BackgroundColor3 = THEME.TextPrimary
             dot.Parent = barBg
             addCorner(dot, 5)
 
@@ -702,7 +794,7 @@ return function(C, Engine)
         local _, ctrlInner = createCard(pageMacro, "Control", UDim2.new(0.49, -5, 1, 0), UDim2.new(0, 0, 0, 0))
         local _, filesInner = createCard(pageMacro, "Files", UDim2.new(0.51, -5, 1, 0), UDim2.new(0.49, 5, 0, 0))
 
-        local recBtn, setRecColor = createButton(ctrlInner, "Start Recording", UDim2.new(0, 0, 0, 2), UDim2.new(1, 0, 0, 34), Color3.fromRGB(36, 108, 74), function()
+        local recBtn, setRecColor = createButton(ctrlInner, "Start Recording", UDim2.new(0, 0, 0, 2), UDim2.new(1, 0, 0, 34), THEME.SuccessBtn, function()
             if State.Recording then Engine.StopRecording() else Engine.StartRecording() end
         end)
 
@@ -774,7 +866,7 @@ return function(C, Engine)
             Engine.Callbacks.OnLog("Список макросов обновлён.", THEME.TextMuted)
         end)
 
-        createButton(filesInner, "Delete", UDim2.new(0.5, 4, 1, -30), UDim2.new(0.5, -4, 0, 30), Color3.fromRGB(110, 38, 44), function()
+        createButton(filesInner, "Delete", UDim2.new(0.5, 4, 1, -30), UDim2.new(0.5, -4, 0, 30), THEME.DangerBtn, function()
             Engine.DeleteSelectedMacro()
         end)
 
@@ -941,7 +1033,7 @@ return function(C, Engine)
                 lbl.BackgroundTransparency = 1
                 lbl.Font = Enum.Font.Code
                 lbl.TextSize = 11
-                lbl.TextColor3 = color or Color3.fromRGB(165, 225, 165)
+                lbl.TextColor3 = color or THEME.LogDefault
                 lbl.TextXAlignment = Enum.TextXAlignment.Left
                 lbl.TextWrapped = true
                 lbl.Text = lineText
@@ -961,15 +1053,48 @@ return function(C, Engine)
             end)
         end
 
+        -- ================= ЛЕВЫЙ ДОК-ЗНАЧОК ЛИСИЦЫ =================
+        local FoxDock = Instance.new("TextButton")
+        FoxDock.Name = "FoxDockIcon"
+        FoxDock.Size = UDim2.fromOffset(44, 44)
+        FoxDock.Position = UDim2.new(0, 36, 0.5, 0)
+        FoxDock.AnchorPoint = Vector2.new(0.5, 0.5)
+        FoxDock.BackgroundColor3 = THEME.BgMain
+        FoxDock.Text = ""
+        FoxDock.AutoButtonColor = false
+        FoxDock.ZIndex = 20
+        FoxDock.Parent = Gui
+        addCorner(FoxDock, 12)
+        local dockStroke = addStroke(FoxDock, THEME.Accent, 1.5)
+
+        local dockScale = Instance.new("UIScale")
+        dockScale.Scale = 1
+        dockScale.Parent = FoxDock
+
+        buildVectorFox(FoxDock, 32, 1.5)
+
+        FoxDock.MouseEnter:Connect(function()
+            tween(dockScale, 0.16, { Scale = 1.08 })
+            tween(FoxDock, 0.16, { BackgroundColor3 = THEME.BgNavActive })
+        end)
+        FoxDock.MouseLeave:Connect(function()
+            tween(dockScale, 0.16, { Scale = 1 })
+            tween(FoxDock, 0.16, { BackgroundColor3 = THEME.BgMain })
+        end)
+
         Engine.Callbacks.OnStatus = function(statusText)
             StatusLabel.Text = statusText or "Idle"
             local dotCol = THEME.TextMuted
+            local ringCol = THEME.Accent
             if State.Recording then
                 dotCol = THEME.Danger
+                ringCol = THEME.Danger
             elseif State.Playing then
                 dotCol = THEME.Success
+                ringCol = THEME.Success
             end
             tween(StatusDot, 0.16, { BackgroundColor3 = dotCol })
+            tween(dockStroke, 0.18, { Color = ringCol })
         end
 
         Engine.Callbacks.OnStateChange = function()
@@ -978,7 +1103,7 @@ return function(C, Engine)
                 setRecColor(THEME.Danger)
             else
                 recBtn.Text = "Start Recording"
-                setRecColor(Color3.fromRGB(36, 108, 74))
+                setRecColor(THEME.SuccessBtn)
             end
 
             if State.Playing then
@@ -1045,36 +1170,74 @@ return function(C, Engine)
             end
         end
 
-        -- ================= ОТКРЫТИЕ / СКРЫТИЕ ПО RIGHTSHIFT =================
+        -- ================= ОТКРЫТИЕ / СКРЫТИЕ ПО RIGHTSHIFT И ЗНАЧКУ =================
         local isOpen = true
         local animatingToggle = false
 
-        C.trackConn(UserInputService.InputBegan:Connect(function(input, gp)
-            if not gp and input.KeyCode == Enum.KeyCode.RightShift and not animatingToggle then
-                animatingToggle = true
-                if isOpen then
-                    isOpen = false
-                    local t = tween(RootScale, 0.16, { Scale = 0.94 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-                    t.Completed:Connect(function()
-                        Root.Visible = false
-                        animatingToggle = false
-                    end)
-                else
-                    isOpen = true
-                    RootScale.Scale = 0.94
-                    Root.Visible = true
-                    local t = tween(RootScale, 0.22, { Scale = 1 }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-                    t.Completed:Connect(function()
-                        animatingToggle = false
-                    end)
+        local function toggleWindow()
+            if animatingToggle then return end
+            animatingToggle = true
+            if isOpen then
+                isOpen = false
+                local t = tween(RootScale, 0.16, { Scale = 0.94 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+                t.Completed:Connect(function()
+                    Root.Visible = false
+                    animatingToggle = false
+                end)
+            else
+                isOpen = true
+                RootScale.Scale = 0.94
+                Root.Visible = true
+                local t = tween(RootScale, 0.22, { Scale = 1 }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+                t.Completed:Connect(function()
+                    animatingToggle = false
+                end)
+            end
+        end
+
+        local dockDragging, dockMoved = false, false
+        local dockDragStart, dockStartPos
+        C.trackConn(FoxDock.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                dockDragging = true
+                dockMoved = false
+                dockDragStart = input.Position
+                dockStartPos = FoxDock.Position
+            end
+        end))
+        C.trackConn(UserInputService.InputChanged:Connect(function(input)
+            if dockDragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+                local delta = input.Position - dockDragStart
+                if delta.Magnitude > 5 then
+                    dockMoved = true
                 end
+                if dockMoved then
+                    FoxDock.Position = UDim2.new(
+                        dockStartPos.X.Scale, dockStartPos.X.Offset + delta.X,
+                        dockStartPos.Y.Scale, dockStartPos.Y.Offset + delta.Y
+                    )
+                end
+            end
+        end))
+        C.trackConn(UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 and dockDragging then
+                dockDragging = false
+                if not dockMoved then
+                    toggleWindow()
+                end
+            end
+        end))
+
+        C.trackConn(UserInputService.InputBegan:Connect(function(input, gp)
+            if not gp and input.KeyCode == Enum.KeyCode.RightShift then
+                toggleWindow()
             end
         end))
 
         -- ================= СТАРТ =================
         switchTab("Macro")
         Engine.RefreshMacroList()
-        Engine.Callbacks.OnLog("FOX Macro (Neverlose UI) загружен. Папка: workspace/" .. CONFIG.Folder, THEME.Accent)
+        Engine.Callbacks.OnLog("FOX Macro (Ember Orange UI) загружен. Папка: workspace/" .. CONFIG.Folder, THEME.Accent)
     end
 
     return UI
